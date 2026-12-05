@@ -208,9 +208,35 @@ def parse_company_totals(lines: list) -> dict:
     return totals
 
 
+def parse_manual_checks(lines: list) -> list:
+    """Returns [{employee, check_no, amount}, ...] for every employee paid
+    this run by a numbered paper check instead of ADP's FSDD direct-deposit
+    batch (the PDF marks each employee's pay line "DirectDeposit/Checking/
+    AccountNo:..." or "ManualCheck/CheckNo:NNNN" -- this looks for the
+    latter). A manual check's net pay still correctly credits the bank
+    account in the journal entry (see _build_journal), but bank_cash_out()
+    excludes it from the ADP-driven cash-out total it reports for Mode C's
+    tie-out -- see that function's docstring for why.
+    """
+    manual, current_employee = [], None
+    for line in lines:
+        emp_m = re.match(r'Employee:(.+?)\s+SSN:', line)
+        if emp_m:
+            current_employee = emp_m.group(1).strip()
+            continue
+        mc_m = re.search(r'ManualCheck/CheckNo:(\d+)\s+\$([\d,]+\.\d{2})', line)
+        if mc_m:
+            manual.append({
+                "employee": current_employee or "Unknown",
+                "check_no": mc_m.group(1),
+                "amount":   amt(mc_m.group(2)),
+            })
+    return manual
+
+
 def _build_journal(cfg: dict, officers: list, admin: dict,
                    total_1099: float, totals: dict, check_date: str,
-                   pay_by_pay: float = 0.0) -> list:
+                   pay_by_pay: float = 0.0, manual_checks: list = None) -> list:
     rows       = []
     dept_cfg   = cfg["departments"]
     wc_account = cfg.get('workers_comp_account') or cfg.get('pay_by_pay_account')
@@ -262,8 +288,14 @@ def _build_journal(cfg: dict, officers: list, admin: dict,
     total_401k = round(totals["deductions_401k"] + totals["employer_401k_match"], 2)
     if total_401k > 0:
         rows.append(make_row(check_date, cfg["payable_401k_account"], credit=total_401k))
-    if totals["net_pay"] > 0:
-        rows.append(make_row(check_date, cfg["bank_account"], credit=totals["net_pay"], memo="NET PAY"))
+    manual_checks = manual_checks or []
+    manual_total  = round(sum(mc["amount"] for mc in manual_checks), 2)
+    dd_net_pay    = round(totals["net_pay"] - manual_total, 2)
+    if dd_net_pay > 0:
+        rows.append(make_row(check_date, cfg["bank_account"], credit=dd_net_pay, memo="NET PAY"))
+    for mc in manual_checks:
+        rows.append(make_row(check_date, cfg["bank_account"], credit=mc["amount"],
+                             memo=f"Manual Check #{mc['check_no']}", name=mc["employee"]))
     if totals.get("loan_deductions", 0) > 0:
         rows.append(make_row(check_date, cfg.get("loan_payable_account", "2200 · Current Liabilities · Loan Payable"),
                              credit=totals["loan_deductions"]))
@@ -329,7 +361,12 @@ def run_adp_payroll_professional(args, config_name):
     print(f"  ER taxes:       ${totals['employer_taxes']:,.2f}")
     print(f"  ER 401k match:  ${totals['employer_401k_match']:,.2f}")
 
-    rows = _build_journal(cfg, officers, admin, total_1099, totals, check_date, pay_by_pay=pay_by_pay)
+    manual_checks = parse_manual_checks(lines)
+    for mc in manual_checks:
+        print(f"  Manual check:   ${mc['amount']:,.2f}  (#{mc['check_no']}, {mc['employee']})")
+
+    rows = _build_journal(cfg, officers, admin, total_1099, totals, check_date, pay_by_pay=pay_by_pay,
+                          manual_checks=manual_checks)
     if pay_by_pay > 0:
         print(f"  Pay-by-Pay:     ${pay_by_pay:,.2f}")
     total_d, total_c = check_balance(rows)

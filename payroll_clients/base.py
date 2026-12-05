@@ -141,12 +141,24 @@ def bank_cash_out(rows: list, bank_account: str) -> float:
     Mode C's payroll<->checking tie-out needs to match against the bank
     statement. Falls back to 0.0 if bank_account is falsy so callers that
     don't have one configured degrade safely rather than crash.
+
+    A row memo'd "Manual Check" is excluded even though it does post to
+    bank_account: that net pay leaves the bank via a numbered paper check
+    clearing on its own schedule, not via ADP's FSDD direct-deposit pull on
+    the check date, so the checking statement's ADP WAGE PAY debit won't
+    include it -- counting it here would overstate what Mode C expects to
+    see on the check date by exactly the manual check's amount. Confirmed
+    live: MP Cheng DDS Inc's 11/6/26 run inflated bank_credit by $470.64
+    this way (one employee paid by manual check #4578 instead of direct
+    deposit, lumped into the same NET PAY total as everyone else).
     """
     if not bank_account:
         return 0.0
     out = 0.0
     for r in rows:
         if r.get("Account") != bank_account:
+            continue
+        if "Manual Check" in r.get("Memo", ""):
             continue
         if r["Credit"]:
             out += float(r["Credit"])

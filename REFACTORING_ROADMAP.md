@@ -69,6 +69,50 @@ re-derived:
   entries not listed above as already fixed.
 
 
+### `adp_payroll_professional`'s `bank_credit` lumped manual-check net pay into the same ADP-cash-out total as direct deposits (found and FIXED 2026-12-05)
+
+A Payroll Details PDF marks each employee's pay line either
+`DirectDeposit/Checking/AccountNo:...` or `ManualCheck/CheckNo:NNNN`.
+`parse_company_totals()`'s `net_pay` figure summed both kinds together,
+and `_build_journal()` credited the whole thing to the bank account as one
+`"NET PAY"` row — so `bank_cash_out()` (the same function behind the
+historical `bank_credit` fix above) counted the manual check as part of
+this run's ADP-driven cash-out. A manual check doesn't clear that way: it's
+a numbered paper check that clears on its own schedule, so the checking
+statement's ADP WAGE PAY debit on the check date never includes it. This
+silently overstated `bank_credit`, which would have broken Mode C's tie-out
+the moment that statement was reconciled — the exact same failure mode as
+the non-cash-reclass-line bug above, just a different root cause specific
+to this one format.
+
+**Found via**: reconciling a real MP Cheng DDS Inc payroll run (check date
+11/6/26). One employee (manual check #4578) was paid $470.64 by paper
+check instead of direct deposit; logged `bank_credit` came out to
+$25,463.58 instead of the true $24,992.94 (which matches the Payroll
+Liability PDF's own "Total Cash Required" figure exactly).
+
+**Root cause fixed** this session: new `parse_manual_checks()` in
+`payroll_clients/adp_payroll_professional.py` extracts each manual check's
+employee/check-number/amount; `_build_journal()` now credits direct-deposit
+net pay and each manual check to the bank account as separate rows (same
+account — the cash does leave the same bank, just later and via a
+different instrument — only the memo differs), and `bank_cash_out()`
+excludes any row memo'd `"Manual Check"` from its ADP-cash-out sum.
+Regression coverage: `tests/test_adp_payroll_professional_manual_check.py`.
+
+**Historical backfill**: `adp_payroll_professional` is only used by
+`mp_cheng`. Checked every Payroll Details PDF still in hand this session
+(10/23/26, 11/6/26, 11/20/26, 12/4/26) for `ManualCheck` markers: 11/6/26
+has one ($470.64, #4578); 11/20/26 has two ($619.14 #4587, $582.72 #4584);
+10/23/26 and 12/4/26 have none. 10/23/26's already-merged
+`payroll_log.csv` entry is confirmed unaffected; 11/20/26 will get the
+fixed treatment when that run is processed. Pre-10/23/26 `mp_cheng`
+entries (6/5/2026 through 8/28/2026) could not be checked — source PDFs
+no longer available this session — so a manual check affecting one of
+those is possible but unconfirmed; treat any Mode C tie-out against them
+as suspect until re-derived from the archived PDFs in Google Drive.
+
+
 ### `qa_reconciliation.py` doesn't scope a combined checking+savings PDF's two accounts apart (found 2026-10-25, not fixed)
 
 `run_reconciliation()` runs the whole PDF through `reconcile_comprehensive.py`
