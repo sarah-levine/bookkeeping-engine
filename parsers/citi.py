@@ -474,6 +474,14 @@ class CitiVisaCostcoParser(StatementParser):
             line = re.sub(r'\b(?:[A-Z]\s){2,}[A-Z]\b', lambda m: m.group(0).replace(' ', ''), line)
             # Fix spaced dates like '1 2 / 2 3' -> '12/23'
             line = re.sub(r'\b(\d)\s+(\d)\s*/\s*(\d)\s+(\d)\b', r'\1\2/\3\4', line)
+            # Fix a date spaced on only one side of the slash, e.g.
+            # '1 0 / 11' -> '10/11' (the day "11" already prints as one
+            # token; only the month digits got letter-spaced). Confirmed
+            # live on a real Citi Costco statement: this exact shape made
+            # DATE_PAT fail to recognize the line as a transaction at all
+            # (the literal space between "0" and "/" breaks \d{2}/\d{2}),
+            # silently dropping a real $147.00 charge.
+            line = re.sub(r'\b(\d)\s+(\d)\s*/\s*(\d{2})\b', r'\1\2/\3', line)
             # Collapse spaces around slash in date context
             line = re.sub(r'(\d{2})\s*/\s*(\d{2})', r'\1/\2', line)
             # Fix OCR letter subs in date-like tokens: O->0, i/l/I->1
@@ -495,6 +503,13 @@ class CitiVisaCostcoParser(StatementParser):
             # Strip unicode/curly quotes
             for ch in ['\u201c', '\u201d', '\u2018', '\u2019', '\u201c', '\u201d']:
                 line = line.replace(ch, '')
+            # Fix a dollar amount where the decimal point and cents digits
+            # got letter-spaced but the whole-dollar digits didn't, e.g.
+            # '$ 11 . 0 2' -> '$11.02' (the $-sign also has a trailing
+            # space here, unlike the '$131 42' shape fixed below). Confirmed
+            # live: this shape also silently dropped a real transaction,
+            # since p_amt requires a literal '$' immediately before digits.
+            line = re.sub(r'\$\s+([\d,]+)\s*\.\s*(\d)\s+(\d)\b', r'$\1.\2\3', line)
             # Fix spaced cents: '$131 42' -> '$131.42'
             line = re.sub(r'(\$\d+)\s(\d{2})\s*$', r'\1.\2', line)
             # Add missing $ on bare decimal at end: '  147.00' -> '  $147.00'

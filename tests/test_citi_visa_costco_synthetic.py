@@ -329,6 +329,66 @@ class CitiVisaCostcoOrphanedAmountAndSpacingTest(unittest.TestCase):
         self.assertEqual(by_vendor['Contoso Two Charge']['amount'], _d('56.78'))
 
 
+_PARTIAL_SPACING_TEXT = (
+    "Billing Period: 03/20/26-04/20/26\n"
+    "Previous Balance $100.00\n"
+    "New Balance $200.00\n"
+    "\n"
+    # Date letter-spaced on only the month side of the slash, with the day
+    # already printing as one joined token -- '1 0 / 11' rather than either
+    # fully spaced ('1 0 / 1 1') or fully joined ('10/11'). Confirmed live
+    # on a real Citi Costco statement: this exact shape made DATE_PAT fail
+    # to recognize the line as a transaction at all (the literal space
+    # between '0' and '/' breaks \\d{2}/\\d{2}), silently dropping a real
+    # charge entirely -- not just a cosmetic formatting glitch.
+    "1 0 / 11      1 0 / 11     Contoso Alarm Co     $147.00\n"
+    # Dollar amount where the decimal point and cents digits are
+    # individually letter-spaced but the whole-dollar digits are not --
+    # '$ 11 . 0 2' rather than '$11.02' or fully digit-spaced. Confirmed
+    # live: p_amt requires a literal '$' immediately before digits, so this
+    # shape also silently dropped a real charge.
+    "10/13     10/13     Contoso Mail Co     $ 11 . 0 2\n"
+)
+
+
+class CitiVisaCostcoPartiallySpacedDateAndAmountTest(unittest.TestCase):
+    """Covers two OCR-garbling shapes found on a real citi_visa_costco
+    statement (closing 10/20/26) that silently dropped two real charges
+    entirely -- not merely a classification or formatting bug, the
+    transaction never became a row at all, so the parser's own balance
+    check (correctly) flagged a gap but had nothing further to say about
+    where it came from. No real client data -- fictional Contoso
+    placeholders, same convention as the classes above."""
+
+    def _parser(self):
+        p = CitiVisaCostcoParser.__new__(CitiVisaCostcoParser)
+        p.client_name = None
+        p.previous_balance = Decimal('0')
+        p.new_balance = Decimal('0')
+        p.total_payments = Decimal('0')
+        p.finance_charge = Decimal('0')
+        p.payments = []
+        p.credits = []
+        p.charges = []
+        p.closing_date = None
+        p.text = _PARTIAL_SPACING_TEXT
+        return p
+
+    def test_month_side_spaced_date_still_recognized(self):
+        p = self._parser()
+        p.parse()
+        by_vendor = {c['vendor']: c for c in p.charges}
+        self.assertIn('Contoso Alarm Co', by_vendor)
+        self.assertEqual(by_vendor['Contoso Alarm Co']['amount'], _d('147.00'))
+
+    def test_spaced_decimal_point_and_cents_still_recognized(self):
+        p = self._parser()
+        p.parse()
+        by_vendor = {c['vendor']: c for c in p.charges}
+        self.assertIn('Contoso Mail Co', by_vendor)
+        self.assertEqual(by_vendor['Contoso Mail Co']['amount'], _d('11.02'))
+
+
 class CitiVisaCostcoBalanceCheckTest(unittest.TestCase):
     """Dedicated coverage for the balance-verification block added
     2026-07-30 (see REFACTORING_ROADMAP.md and CLAUDE.md's balance-check

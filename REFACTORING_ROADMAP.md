@@ -113,6 +113,48 @@ those is possible but unconfirmed; treat any Mode C tie-out against them
 as suspect until re-derived from the archived PDFs in Google Drive.
 
 
+### `CitiVisaCostcoParser` dropped three real charges on a real statement: one credit-keyword misclassification (FIXED) and two OCR-garbling shapes (FIXED), one unresolved amount corruption (OPEN — needs manual entry) (found and mostly fixed 2026-12-07)
+
+Reconciling a real JoJo Hair Studio Citi Costco Anywhere Visa statement
+(closing 10/20/26) that had been sitting unreconciled for two cycles
+surfaced three independent extraction bugs, all caught by the balance
+check correctly refusing to let a short statement through:
+
+1. **FIXED** — `_classify_cc_transaction()`'s bare `'CREDIT' in v`
+   substring check misclassified a real $270.02 purchase as a statement
+   credit, because the third-party bill-pay processor's own business name
+   happens to contain "Credit Card" (pdftotext concatenated it with no
+   spaces, e.g. a fused token like `CONTOSOBILLPAYCREDITCARDSVC`). This
+   also inflated the parser's own "amount missing from this cardholder
+   section" residual by the same $270.02, since that residual is computed
+   against amounts actually landed in `self.charges`, and the
+   misclassified row never got there. Fixed by requiring `\bCREDIT\b` (a
+   real word, not fused into a longer token) — `tests/
+   test_classify_cc_transaction.py`.
+2. **FIXED** — a transaction date letter-spaced on only the month side of
+   the slash (`'1 0 / 11'`, day already printed as one joined token
+   `'11'`) broke `DATE_PAT`'s `\d{2}/\d{2}` match entirely, silently
+   dropping a real $147.00 charge — not a formatting glitch, the line
+   never became a row at all.
+3. **FIXED** — a dollar amount where only the decimal point and cents
+   digits were letter-spaced (`'$ 11 . 0 2'`) broke `p_amt`'s requirement
+   of a literal `$` immediately before digits, silently dropping a real
+   $11.02 charge the same way.
+   Regression coverage for #2 and #3: `tests/
+   test_citi_visa_costco_synthetic.py`'s `CitiVisaCostcoPartiallySpacedDateAndAmountTest`.
+4. **OPEN — needs manual entry, not a code fix**: one remaining $100.00
+   charge (a vendor name on this real statement OCR'd as e.g. `sioo.oo`
+   instead of `$100.00` — letter-substituted digits with no literal `$`
+   at all) is deliberately left unparsed. Generalizing a fix for this
+   shape risks false-matching ordinary text elsewhere (there's no
+   structural anchor like a date's slash to constrain it), so it's safer
+   to let the existing "MISSING — enter manually" placeholder do its job
+   and have a human supply the amount from the PDF than to guess at a
+   brittle letter-substitution regex. After fixes #1-3, this is the
+   *only* remaining gap on the real statement (confirmed: the balance
+   check's diff dropped from $258.02 to exactly $100.00).
+
+
 ### `qa_reconciliation.py` doesn't scope a combined checking+savings PDF's two accounts apart (found 2026-10-25, not fixed)
 
 `run_reconciliation()` runs the whole PDF through `reconcile_comprehensive.py`
