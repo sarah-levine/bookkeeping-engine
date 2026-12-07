@@ -205,19 +205,8 @@ class BankOfAmericaCreditCardParser(StatementParser):
                         if in_payments or in_credits_section:
                             txn_type = _classify_cc_transaction(description, amount)
                             if txn_type == 'credit':
-                                # A bare (no PAYMENT/PYMT/AUTOPAY) "...FROM
-                                # CHK <number>" credit is a check-based
-                                # credit -- confirmed directly by the
-                                # client on a real statement. Surface the
-                                # check number in the displayed
-                                # description instead of the raw,
-                                # sometimes OCR-garbled vendor text (e.g.
-                                # "ONLINE/MOBILE RECURRING F ROM CHK 1542"
-                                # -> "Check #1542").
-                                chk_m = re.search(r'CHK\s*(\d+)', description, re.IGNORECASE)
-                                vendor_display = f"Check #{chk_m.group(1)}" if chk_m else description
                                 rows.append(TransactionRow(
-                                    date=full_date, vendor=vendor_display, raw_description=description,
+                                    date=full_date, vendor=description, raw_description=description,
                                     amount=abs(amount), type='credit',
                                 ))
                             else:

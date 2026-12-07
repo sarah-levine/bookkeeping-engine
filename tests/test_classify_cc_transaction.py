@@ -68,37 +68,50 @@ class ClassifyCcTransactionCreditKeywordTest(unittest.TestCase):
         self.assertEqual(_classify_cc_transaction('CONTOSO COFFEE SHOP', 4.50), 'charge')
 
 
-class ClassifyCcTransactionBareFromChkIsCreditTest(unittest.TestCase):
-    """Regression coverage confirming a bare "FROM CHK" (no PAYMENT/PYMT/
-    AUTOPAY alongside it) classifies as a credit, not a payment.
+class ClassifyCcTransactionFromChkKeywordTest(unittest.TestCase):
+    """Regression coverage for the "FROM CHK" payment keyword.
 
-    A real Bank of America Business Credit Card statement had both kinds
-    side by side: two "PAYMENT FROM CHK 1542" lines (balance payments --
-    classify as 'payment' via the literal word "PAYMENT", unaffected by
-    anything here) and one "ONLINE/MOBILE RECURRING FROM CHK 1542" line,
-    which the client confirmed is a check-based credit, not a balance
-    payment, despite BofA's own statement bundling all three under one
-    "TOTAL PAYMENTS AND OTHER CREDITS" total. (The displayed description
-    for this credit is reformatted to "Check #<number>" in
-    parsers/bofa.py, not here -- see tests/test_bofa_credit_synthetic.py
-    for that coverage.)
+    A real Bank of America Business Credit Card statement had an
+    "ONLINE/MOBILE RECURRING FROM CHK 1542" line, bundled by BofA's own
+    statement under "TOTAL PAYMENTS AND OTHER CREDITS" alongside its
+    sibling "PAYMENT FROM CHK 1542" lines (which already classify
+    correctly because they contain the literal word "PAYMENT"). This one
+    has no PAYMENT/PYMT/AUTOPAY substring at all.
+
+    Confirmed as a real card payment, not a check-based credit, by cross-
+    referencing the paired checking statement's own text for this exact
+    transaction: "Online Scheduled Payment to ACCT# 9943 Confirmation#
+    2197185257" -- 9943 is this same credit card's own account number,
+    and the confirmation number matches the tail of the credit card
+    statement's own 20+ digit reference number for the same line. "1542"
+    in "FROM CHK 1542" is the linked checking account's number, not a
+    check number -- there is no check involved anywhere in this
+    transaction.
     """
 
-    def test_payment_from_chk_is_still_a_payment(self):
+    def test_payment_from_chk_classifies_as_payment(self):
         self.assertEqual(
             _classify_cc_transaction('PAYMENT FROM CHK 1542 CONF#ABC123', -1199.43),
             'payment')
 
-    def test_bare_from_chk_with_no_payment_word_is_a_credit(self):
+    def test_bare_from_chk_with_no_payment_word_still_a_payment(self):
         self.assertEqual(
             _classify_cc_transaction('ONLINE/MOBILE RECURRING FROM CHK 1542', -424.43),
-            'credit')
+            'payment')
 
-    def test_letter_spaced_from_still_a_credit(self):
+    def test_letter_spaced_from_still_a_payment(self):
         # Real-world OCR shape: "FROM" printed as "F ROM".
         self.assertEqual(
             _classify_cc_transaction('ONLINE/MOBILE RECURRING F ROM CHK 1542', -424.43),
-            'credit')
+            'payment')
+
+    def test_from_chk_with_positive_amount_is_not_a_payment(self):
+        # Gated on a negative amount, same as the other keywords in this
+        # block -- a positive-amount charge from a hypothetically similarly
+        # named merchant must not be swept into 'payment'.
+        self.assertEqual(
+            _classify_cc_transaction('CONTOSO FROM CHK SUPPLY CO', 12.00),
+            'charge')
 
 
 if __name__ == "__main__":

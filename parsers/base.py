@@ -454,25 +454,33 @@ def _classify_cc_transaction(vendor, amount):
         'ONLINE PAYMENT', 'AUTOPAY PAYMENT', 'PAYMENT RECEIVED',
     ]):
         return 'payment'
-    # Also treat negative amounts with a PAYMENT/PYMT/AUTOPAY keyword as
-    # payments — AUTOPAY covers Citi Costco's own "AUTOPAY <ref> AUTO-PMT"
-    # autopay debit line, and PYMT covers a real Capital One statement's own
-    # "CAPITAL ONE ONLINE PYMT" line, neither of which spells out "PAYMENT"
-    # in full. Gated on a negative amount (same as the PAYMENT check) so it
-    # can't catch an ordinary positive-amount charge from a merchant with
-    # one of these words in its name.
+    # Also treat negative amounts with a PAYMENT/PYMT/AUTOPAY/FROM CHK
+    # keyword as payments — AUTOPAY covers Citi Costco's own "AUTOPAY <ref>
+    # AUTO-PMT" autopay debit line, PYMT covers a real Capital One
+    # statement's own "CAPITAL ONE ONLINE PYMT" line, and "FROM CHK" covers
+    # a real BofA credit card statement's "ONLINE/MOBILE RECURRING FROM
+    # CHK 1542" line -- none of these spell out "PAYMENT" in full. "FROM
+    # CHK" means a transfer in from the linked checking account to pay
+    # down the card -- confirmed directly against the paired checking
+    # statement's own text for this exact transaction ("Online Scheduled
+    # Payment to ACCT# 9943 Confirmation# 2197185257", where 9943 is this
+    # same card's account number and the confirmation number matches the
+    # tail of the credit card statement's own reference number for the
+    # same line) -- so it's a real card payment, not a check deposit,
+    # regardless of whether it was recurring or one-off. Gated on a
+    # negative amount (same as the PAYMENT check) so it can't catch an
+    # ordinary positive-amount charge from a merchant with one of these
+    # words in its name.
     #
-    # NOT a payment keyword: a bare "FROM CHK" with no PAYMENT/PYMT/AUTOPAY
-    # alongside it (e.g. a real BofA credit card statement's "ONLINE/MOBILE
-    # RECURRING FROM CHK 1542" line) is a check-based credit, not a balance
-    # payment -- confirmed directly by the client. A line that also says
-    # PAYMENT ("PAYMENT FROM CHK 1542") still correctly matches 'payment'
-    # above regardless, since it has that keyword on its own merits; this
-    # is specifically about the bare, PAYMENT-less "FROM CHK" case, which
-    # must fall through to the credit path below.
+    # The keyword itself is checked space-stripped against v_compact (not
+    # just literally against v) because the real statement's text had
+    # "FROM" OCR-letter-spaced into "F ROM" -- checking the literal
+    # 'FROM CHK' (with its own space) against the already-space-stripped
+    # v_compact can never match that shape.
     if amount < 0 and ('PAYMENT' in v or 'PAYMENT' in v_compact
                         or 'PYMT' in v or 'PYMT' in v_compact
-                        or 'AUTOPAY' in v or 'AUTOPAY' in v_compact):
+                        or 'AUTOPAY' in v or 'AUTOPAY' in v_compact
+                        or 'FROM CHK' in v or 'FROMCHK' in v_compact):
         return 'payment'
     # Credits / refunds / returns
     if any(kw in v for kw in [
