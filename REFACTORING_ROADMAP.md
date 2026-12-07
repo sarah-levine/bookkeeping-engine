@@ -155,6 +155,33 @@ check correctly refusing to let a short statement through:
    check's diff dropped from $258.02 to exactly $100.00).
 
 
+### `_classify_cc_transaction()` missed a checking-to-card payment transfer with no "PAYMENT"/"PYMT"/"AUTOPAY" keyword (found and FIXED 2026-12-07)
+
+A real JoJo Hair Studio Bank of America Business Credit Card statement had
+an `ONLINE/MOBILE RECURRING FROM CHK 1542` line — a transfer in from the
+linked checking account to pay down the card, bundled by BofA's own
+statement under "TOTAL PAYMENTS AND OTHER CREDITS" alongside its sibling
+`PAYMENT FROM CHK` lines (which already classified correctly because they
+contain the literal word "PAYMENT"). This one has no "PAYMENT"/"PYMT"/
+"AUTOPAY" substring at all, so it fell all the way through to the generic
+"negative amount → credit" fallback, mislabeling a balance payment as a
+merchant credit/return in the printed report's CREDITS/RETURNS section.
+
+**Root cause fixed**: added a "FROM CHK" keyword to the same amount<0-gated
+check as PYMT/AUTOPAY — a transfer in from the linked checking account is
+definitionally a card payment regardless of whether it was recurring or
+one-off. The real statement's text additionally had "FROM" OCR-letter-
+spaced into "F ROM", so the fix needed the keyword itself space-stripped
+before checking it against `v_compact` (same convention the other
+keywords in this block already use via `kw.replace(' ', '') in
+v_compact`) — checking the literal `'FROM CHK'` (with its own space)
+against the already-space-stripped `v_compact` can never match, which is
+exactly the bug in the first version of this fix before it was caught
+against the real fixture. Regression coverage:
+`ClassifyCcTransactionFromChkKeywordTest` in
+`tests/test_classify_cc_transaction.py`.
+
+
 ### `qa_reconciliation.py` doesn't scope a combined checking+savings PDF's two accounts apart (found 2026-10-25, not fixed)
 
 `run_reconciliation()` runs the whole PDF through `reconcile_comprehensive.py`
