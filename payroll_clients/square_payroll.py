@@ -170,8 +170,9 @@ def run_square_payroll(args, config_name):
         print(f"⚠️  JE out of balance: debits ${total_d:,.2f} vs credits ${total_c:,.2f}")
 
     print_journal_table(rows, cfg["client_name"], check_date)
-    if _qb_confirm(cfg["client_name"]):
-        append_payroll_log(cfg.get("payroll_key") or cfg["client_name"], cfg["client_name"], check_date, rows,
-                            bank_account=cfg.get("payroll_bank_account"))
-        append_digest_log(cfg["client_name"], check_date)
+    confirmed = _qb_confirm(cfg["client_name"])
+    append_payroll_log(cfg.get("payroll_key") or cfg["client_name"], cfg["client_name"], check_date, rows,
+                        bank_account=cfg.get("payroll_bank_account"), confirmed=confirmed)
+    append_digest_log(cfg["client_name"], check_date, confirmed=confirmed)
+    if confirmed:
         archive_payroll_pdf(xlsx_path, cfg["client_name"], check_date)
