@@ -115,6 +115,33 @@ class BofaCreditSyntheticPipelineTest(unittest.TestCase):
         self.assertEqual(p.credits[0]['description'], 'CONTOSO MERCHANDISE RETURN')
         self.assertEqual(p.credits[0]['amount'], _d('50.00'))
 
+    def test_bare_from_chk_credit_reformats_description_with_check_number(self):
+        # A bare (no PAYMENT/PYMT/AUTOPAY) "...FROM CHK <number>" line is a
+        # check-based credit, not a balance payment -- confirmed directly
+        # by a real client on a real statement, where BofA's own OCR had
+        # additionally letter-spaced "FROM" into "F ROM". The displayed
+        # description is reformatted to "Check #<number>" instead of the
+        # raw (sometimes garbled) vendor text, since that's the
+        # information a bookkeeper actually needs from this line.
+        text = (
+            "December 07, 2025 - January 06, 2026\n"
+            "Statement Closing Date ....... 01/06/26\n"
+            "Previous Balance ....... $500.00\n"
+            "New Balance Total ....... $75.57\n"
+            "Payments and Other Credits\n"
+            + _txn_line("12/10", "12/09", "ONLINE PAYMENT - THANK YOU", "-200.00") + "\n"
+            + _txn_line("12/18", "12/17", "ONLINE/MOBILE RECURRING F ROM CHK 1542", "-424.43") + "\n"
+            "TOTAL PAYMENTS\n"
+        )
+        p = self._parser(text=text)
+        p.parse()
+        self.assertEqual(len(p.credits), 1)
+        self.assertEqual(p.credits[0]['description'], 'Check #1542')
+        self.assertEqual(p.credits[0]['amount'], _d('424.43'))
+        # The one true PAYMENT FROM CHK-style line above (via the literal
+        # word "PAYMENT" it already contains) must stay a payment.
+        self.assertEqual(len(p.payments), 1)
+
     def test_charge_positive_amount_unchanged(self):
         p = self._parser()
         p.parse()
