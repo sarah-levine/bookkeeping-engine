@@ -68,48 +68,37 @@ class ClassifyCcTransactionCreditKeywordTest(unittest.TestCase):
         self.assertEqual(_classify_cc_transaction('CONTOSO COFFEE SHOP', 4.50), 'charge')
 
 
-class ClassifyCcTransactionFromChkKeywordTest(unittest.TestCase):
-    """Regression coverage for the "FROM CHK" payment keyword.
+class ClassifyCcTransactionBareFromChkIsCreditTest(unittest.TestCase):
+    """Regression coverage confirming a bare "FROM CHK" (no PAYMENT/PYMT/
+    AUTOPAY alongside it) classifies as a credit, not a payment.
 
-    A real Bank of America Business Credit Card statement had an
-    "ONLINE/MOBILE RECURRING FROM CHK 1542" line -- a transfer in from
-    the linked checking account to pay down the card, bundled by BofA's
-    own statement under "TOTAL PAYMENTS AND OTHER CREDITS" alongside its
-    sibling "PAYMENT FROM CHK" lines (which already classified correctly
-    because they contain the literal word "PAYMENT"). Without a keyword
-    match, it fell through to the generic "negative amount -> credit"
-    fallback, mislabeling a balance payment as a merchant credit/return.
-
-    The real statement's text additionally had "FROM" OCR-letter-spaced
-    into "F ROM" -- 'FROM CHK' in v (unspaced original) can't match that,
-    so the fix also needs the keyword itself space-stripped before
-    checking it against v_compact, same convention as the other
-    keywords in this block (`kw.replace(' ', '') in v_compact`).
+    A real Bank of America Business Credit Card statement had both kinds
+    side by side: two "PAYMENT FROM CHK 1542" lines (balance payments --
+    classify as 'payment' via the literal word "PAYMENT", unaffected by
+    anything here) and one "ONLINE/MOBILE RECURRING FROM CHK 1542" line,
+    which the client confirmed is a check-based credit, not a balance
+    payment, despite BofA's own statement bundling all three under one
+    "TOTAL PAYMENTS AND OTHER CREDITS" total. (The displayed description
+    for this credit is reformatted to "Check #<number>" in
+    parsers/bofa.py, not here -- see tests/test_bofa_credit_synthetic.py
+    for that coverage.)
     """
 
-    def test_from_chk_classifies_as_payment(self):
+    def test_payment_from_chk_is_still_a_payment(self):
         self.assertEqual(
             _classify_cc_transaction('PAYMENT FROM CHK 1542 CONF#ABC123', -1199.43),
             'payment')
 
-    def test_recurring_from_chk_with_no_payment_word_still_a_payment(self):
+    def test_bare_from_chk_with_no_payment_word_is_a_credit(self):
         self.assertEqual(
             _classify_cc_transaction('ONLINE/MOBILE RECURRING FROM CHK 1542', -424.43),
-            'payment')
+            'credit')
 
-    def test_letter_spaced_from_still_a_payment(self):
+    def test_letter_spaced_from_still_a_credit(self):
         # Real-world OCR shape: "FROM" printed as "F ROM".
         self.assertEqual(
             _classify_cc_transaction('ONLINE/MOBILE RECURRING F ROM CHK 1542', -424.43),
-            'payment')
-
-    def test_from_chk_with_positive_amount_is_not_a_payment(self):
-        # Gated on a negative amount, same as the other keywords in this
-        # block -- a positive-amount charge from a hypothetically similarly
-        # named merchant must not be swept into 'payment'.
-        self.assertEqual(
-            _classify_cc_transaction('CONTOSO FROM CHK SUPPLY CO', 12.00),
-            'charge')
+            'credit')
 
 
 if __name__ == "__main__":

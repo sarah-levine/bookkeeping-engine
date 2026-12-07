@@ -155,31 +155,38 @@ check correctly refusing to let a short statement through:
    check's diff dropped from $258.02 to exactly $100.00).
 
 
-### `_classify_cc_transaction()` missed a checking-to-card payment transfer with no "PAYMENT"/"PYMT"/"AUTOPAY" keyword (found and FIXED 2026-12-07)
+### A bare "FROM CHK" credit's displayed description didn't surface its check number (found and FIXED 2026-12-07)
 
 A real JoJo Hair Studio Bank of America Business Credit Card statement had
-an `ONLINE/MOBILE RECURRING FROM CHK 1542` line — a transfer in from the
-linked checking account to pay down the card, bundled by BofA's own
+an `ONLINE/MOBILE RECURRING FROM CHK 1542` line, bundled by BofA's own
 statement under "TOTAL PAYMENTS AND OTHER CREDITS" alongside its sibling
-`PAYMENT FROM CHK` lines (which already classified correctly because they
-contain the literal word "PAYMENT"). This one has no "PAYMENT"/"PYMT"/
-"AUTOPAY" substring at all, so it fell all the way through to the generic
-"negative amount → credit" fallback, mislabeling a balance payment as a
-merchant credit/return in the printed report's CREDITS/RETURNS section.
+`PAYMENT FROM CHK` lines. Those two sibling lines are real balance
+payments (classify as `'payment'` via the literal word "PAYMENT" they
+contain) — but a bare "FROM CHK" with no PAYMENT/PYMT/AUTOPAY alongside it
+is a check-based credit, not a balance payment, confirmed directly by the
+client despite reading superficially similar to its sibling lines
+(same "...FROM CHK 1542" suffix, same statement total). An **earlier
+version of this fix wrongly went the other way** — added "FROM CHK" as a
+*payment* keyword, reasoning (incorrectly, without checking with the
+client first) that any transfer in from the linked checking account must
+be a payment regardless of wording. That version was caught and reverted
+in the same session once the client corrected it.
 
-**Root cause fixed**: added a "FROM CHK" keyword to the same amount<0-gated
-check as PYMT/AUTOPAY — a transfer in from the linked checking account is
-definitionally a card payment regardless of whether it was recurring or
-one-off. The real statement's text additionally had "FROM" OCR-letter-
-spaced into "F ROM", so the fix needed the keyword itself space-stripped
-before checking it against `v_compact` (same convention the other
-keywords in this block already use via `kw.replace(' ', '') in
-v_compact`) — checking the literal `'FROM CHK'` (with its own space)
-against the already-space-stripped `v_compact` can never match, which is
-exactly the bug in the first version of this fix before it was caught
-against the real fixture. Regression coverage:
-`ClassifyCcTransactionFromChkKeywordTest` in
-`tests/test_classify_cc_transaction.py`.
+**Root cause fixed**: `_classify_cc_transaction()` is unchanged from
+before either version of this fix touched it — a bare "FROM CHK" (no
+PAYMENT/PYMT/AUTOPAY keyword) correctly falls through to the generic
+"negative amount → credit" path on its own. What actually needed fixing
+was the *displayed description* for that credit: `parsers/bofa.py`'s row
+builder now reformats it to `"Check #<number>"` (extracted from the `CHK
+<number>` portion of the raw text) instead of showing the raw, sometimes
+OCR-garbled vendor text (the real statement had "FROM" letter-spaced into
+"F ROM") — a bookkeeper needs the check number, not
+"ONLINE/MOBILE RECURRING F ROM CHK 1542" verbatim. Regression coverage:
+`ClassifyCcTransactionBareFromChkIsCreditTest` in
+`tests/test_classify_cc_transaction.py` (confirms bare "FROM CHK" stays a
+credit) and `test_bare_from_chk_credit_reformats_description_with_check_number`
+in `tests/test_bofa_credit_synthetic.py` (confirms the description
+reformatting).
 
 
 ### `qa_reconciliation.py` doesn't scope a combined checking+savings PDF's two accounts apart (found 2026-10-25, not fixed)
