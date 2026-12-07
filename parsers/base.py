@@ -468,9 +468,24 @@ def _classify_cc_transaction(vendor, amount):
     # Credits / refunds / returns
     if any(kw in v for kw in [
         'MKTPLACE PMTS', 'MKTPL PMTS', 'AMAZON MKTPLACE',
-        'CREDIT', 'RETURN', 'REFUND', 'WIRELESS CREDIT',
-        'AMEX CREDIT',
+        'RETURN', 'REFUND', 'WIRELESS CREDIT', 'AMEX CREDIT',
     ]):
+        return 'credit'
+    # Bare "CREDIT" as a real word (not fused into a longer vendor-name
+    # token) -- e.g. a plain "COSTCO CREDIT" line. \bCREDIT\b requires a
+    # non-word character immediately before/after, which a vendor name like
+    # "CONTOSOBILLPAYCREDITCARDSVC" (no actual space -- pdftotext
+    # concatenated it that way) never has, so it can't match there even
+    # though the bare substring check it replaces did. Confirmed live on a
+    # real Citi Costco statement: a $270.02 purchase paid through a
+    # third-party bill-pay processor whose own business name happens to
+    # contain "Credit Card" was misclassified as a statement credit purely
+    # because "CREDIT" appears inside that business's own name,
+    # which also inflated the parser's separate "amount missing from this
+    # cardholder's section total" placeholder by the same $270.02 (that
+    # residual is computed against amounts actually added to self.charges,
+    # and the misclassified row never landed there).
+    if re.search(r'\bCREDIT\b', v):
         return 'credit'
     # Negative amounts that aren't payments are credits
     if amount < 0:
