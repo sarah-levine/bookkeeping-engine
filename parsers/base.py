@@ -454,16 +454,25 @@ def _classify_cc_transaction(vendor, amount):
         'ONLINE PAYMENT', 'AUTOPAY PAYMENT', 'PAYMENT RECEIVED',
     ]):
         return 'payment'
-    # Also treat negative amounts with a PAYMENT/PYMT/AUTOPAY keyword as
-    # payments — AUTOPAY covers Citi Costco's own "AUTOPAY <ref> AUTO-PMT"
-    # autopay debit line, and PYMT covers a real Capital One statement's own
-    # "CAPITAL ONE ONLINE PYMT" line, neither of which spells out "PAYMENT"
-    # in full. Gated on a negative amount (same as the PAYMENT check) so it
-    # can't catch an ordinary positive-amount charge from a merchant with
-    # one of these words in its name.
+    # Also treat negative amounts with a PAYMENT/PYMT/AUTOPAY/FROM CHK
+    # keyword as payments — AUTOPAY covers Citi Costco's own "AUTOPAY <ref>
+    # AUTO-PMT" autopay debit line, PYMT covers a real Capital One
+    # statement's own "CAPITAL ONE ONLINE PYMT" line, and "FROM CHK" covers
+    # a real BofA credit card statement's "ONLINE/MOBILE RECURRING FROM
+    # CHK 1542" line -- none of these spell out "PAYMENT" in full. "FROM
+    # CHK" specifically means a transfer in from the linked checking
+    # account to pay down the card, which is definitionally a payment
+    # regardless of whether it was recurring or one-off; BofA's own
+    # statement bundles it under "TOTAL PAYMENTS AND OTHER CREDITS"
+    # alongside its sibling "PAYMENT FROM CHK" lines, which already
+    # classify correctly because they contain the literal word "PAYMENT".
+    # Confirmed live: without this, the recurring line fell all the way
+    # through to the generic "negative amount -> credit" fallback below,
+    # mislabeling a balance payment as a merchant credit/return.
     if amount < 0 and ('PAYMENT' in v or 'PAYMENT' in v_compact
                         or 'PYMT' in v or 'PYMT' in v_compact
-                        or 'AUTOPAY' in v or 'AUTOPAY' in v_compact):
+                        or 'AUTOPAY' in v or 'AUTOPAY' in v_compact
+                        or 'FROM CHK' in v or 'FROMCHK' in v_compact):
         return 'payment'
     # Credits / refunds / returns
     if any(kw in v for kw in [
