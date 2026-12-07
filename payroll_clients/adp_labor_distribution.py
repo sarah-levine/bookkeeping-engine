@@ -160,27 +160,34 @@ def run_adp_labor_distribution(args, config_name):
     print_journal_table(admin_rows,  f"{cfg['client_name']} — ADMIN (Div 10)",  check_date)
     admin_confirmed  = _qb_confirm(f"{cfg['client_name']} — Admin (Div 10)")
 
+    # Both divisions' journal credit side is entirely "210 Payroll
+    # Clearing" (no non-cash reclass lines like a shareholder-medical
+    # credit in other formats), BUT Admin's journal also has 401k
+    # withholding + VSP credit lines posted to separate accounts --
+    # those never touch the bank either, so bank_account must still be
+    # passed to exclude them from bank_credit (same bug class as the
+    # tipped/details/departments formats fixed in payroll_clients/base.py).
+    #
+    # append_payroll_log/append_digest_log always write (IN_PROGRESS when
+    # not confirmed, DONE when confirmed) -- same contract as every other
+    # format module. Only archive_payroll_pdf is gated on confirmation,
+    # and since it archives one shared source PDF for both divisions, it
+    # waits for both to be confirmed.
+    append_payroll_log(f"{cfg['payroll_key']}_agency", f"{cfg['client_name']} — Agency", check_date, agency_rows, recon_client=cfg["payroll_key"],
+                        bank_account=cfg["agency"]["clearing_account"], confirmed=agency_confirmed)
+    append_digest_log(f"{cfg['client_name']} — Agency", check_date, confirmed=agency_confirmed)
+    append_payroll_log(f"{cfg['payroll_key']}_admin",  f"{cfg['client_name']} — Admin",  check_date, admin_rows,  recon_client=cfg["payroll_key"],
+                        bank_account=cfg["admin"]["clearing_account"], confirmed=admin_confirmed)
+    append_digest_log(f"{cfg['client_name']} — Admin",  check_date, confirmed=admin_confirmed)
+
     if agency_confirmed and admin_confirmed:
-        # Both divisions' journal credit side is entirely "210 Payroll
-        # Clearing" (no non-cash reclass lines like a shareholder-medical
-        # credit in other formats), BUT Admin's journal also has 401k
-        # withholding + VSP credit lines posted to separate accounts --
-        # those never touch the bank either, so bank_account must still be
-        # passed to exclude them from bank_credit (same bug class as the
-        # tipped/details/departments formats fixed in payroll_clients/base.py).
-        append_payroll_log(f"{cfg['payroll_key']}_agency", f"{cfg['client_name']} — Agency", check_date, agency_rows, recon_client=cfg["payroll_key"],
-                            bank_account=cfg["agency"]["clearing_account"])
-        append_digest_log(f"{cfg['client_name']} — Agency", check_date)
-        append_payroll_log(f"{cfg['payroll_key']}_admin",  f"{cfg['client_name']} — Admin",  check_date, admin_rows,  recon_client=cfg["payroll_key"],
-                            bank_account=cfg["admin"]["clearing_account"])
-        append_digest_log(f"{cfg['client_name']} — Admin",  check_date)
         archive_payroll_pdf(pdf_path, cfg["client_name"], check_date)
         print(f"  ✅ Both Div 50 + Div 10 confirmed — logged.")
     else:
         pending = []
         if not agency_confirmed: pending.append("Div 50 (Agency)")
         if not admin_confirmed:  pending.append("Div 10 (Admin)")
-        print(f"  ⚠️  Not logged — still pending QB entry for: {', '.join(pending)}")
+        print(f"  ⚠️  Logged as IN_PROGRESS — still pending QB entry for: {', '.join(pending)}")
 
 
 

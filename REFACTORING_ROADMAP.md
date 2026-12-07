@@ -1498,6 +1498,75 @@ becomes available, the same 3-commit branch pattern applies:
 
 ## Closed: Fixed
 
+- **`append_payroll_log()`/`append_digest_log()` were skipped entirely
+  (not even logged as `IN_PROGRESS`) on a non-interactive/declined QB
+  confirmation, in four payroll format modules — fixed 2026-12-07.**
+  `payroll_clients/adp_payroll_tipped.py`, `adp_payroll_departments.py`,
+  `square_payroll.py`, and `adp_labor_distribution.py` each guarded the
+  entire `append_payroll_log(...); append_digest_log(...);
+  archive_payroll_pdf(...)` block behind `if _qb_confirm(...):` — so when
+  `_qb_confirm()` auto-answered "later" (every run in this chat environment:
+  `BOOKKEEPING_NO_PROMPT` set or `stdin` not a tty, see the still-open entry
+  below), nothing was written to `payroll_log.csv` or `recon_log.json` at
+  all, despite the pipeline's own printed message claiming "log written,
+  sheet update deferred." A real `IN_PROGRESS` row never appeared for the
+  human to later mark done with `mark_clean.py` — the run just vanished.
+
+  **Found via**: Paintbox Hair Studio's 11/13/2026 `adp_payroll_tipped` run
+  — computed a correct, BALANCED $8,300.51 journal entry, printed
+  "log written," but `payroll_log.csv` had no new row.
+
+  **Root cause**: these four modules never picked up the fix already
+  applied (PR #65) to `adp_payroll_professional.py`,
+  `adp_payroll_details.py`, and `adp_payroll_1099.py`, which call
+  `confirmed = _qb_confirm(...)` once and then **always** call
+  `append_payroll_log(..., confirmed=confirmed)` /
+  `append_digest_log(..., confirmed=confirmed)` unconditionally — those
+  functions are *designed* to always write (status `IN_PROGRESS` when
+  `confirmed=False`, `DONE` when `confirmed=True`; see their own
+  docstrings in `payroll_clients/base.py`) and only `archive_payroll_pdf()`
+  is meant to wait for confirmation.
+
+  **Fixed**: applied the identical pattern to all four remaining modules.
+  `adp_labor_distribution.py` needed one adjustment for its two-division
+  shape (Agency/Div 50 + Admin/Div 10, each with its own independent
+  `_qb_confirm()` call): both divisions now always log, each with its own
+  `confirmed` value, instead of the old all-or-nothing `if agency_confirmed
+  and admin_confirmed:` gate that silently logged *neither* division on
+  partial confirmation; `archive_payroll_pdf()` (one shared source PDF for
+  both divisions) still waits for both.
+
+  Regression coverage: new `tests/test_payroll_confirm_gating.py` (6
+  tests covering `adp_payroll_tipped`/`adp_payroll_departments`/
+  `square_payroll`, confirmed and not-confirmed branches each, isolating
+  the gating control flow from parsing with canned stand-ins — verified to
+  fail against the pre-fix code and pass against the fix). Also found and
+  fixed two existing tests in `tests/test_adp_multi_journal_wiring.py`
+  that had encoded the *old, buggy* behavior as the expected result
+  (`test_qb_confirm_false_skips_logging` asserted nothing should log when
+  declined; `test_only_agency_confirmed_logs_only_agency` asserted neither
+  division should log on partial confirmation) — rewrote both to assert
+  the correct contract (always log; `confirmed` reflects each call; no
+  archiving until confirmed).
+
+  **Historical backfill — not resolved, needs Sarah's input**: this bug
+  causes a *silent, traceless* drop (no log row at all), so it can't be
+  detected by scanning `payroll_log.csv`/`recon_log.json` for bad values
+  the way a parser bug can — there's nothing there to find for a run that
+  never got logged. The three real clients on the newly-fixed formats are
+  `de_anza` (`adp_payroll_departments`), `duran_hcp`
+  (`adp_labor_distribution`), and `needles_studio` (`square_payroll`).
+  Their most recent `payroll_log.csv` rows predate this fix (de_anza:
+  8/21/2026; duran_hcp: 7/24/2026, logged 2026-11-08; needles_studio:
+  7/7/26) with no newer rows despite biweekly cadences that imply several
+  payroll periods since — consistent with either "no chat-based run was
+  attempted for these clients in that window" (nothing to backfill) or
+  "a run was attempted, computed, and silently dropped" (needs the source
+  PDF re-run). Can't be distinguished from the logs alone — flagging to
+  Sarah to confirm whether any De Anza/Duran HCP/Needles Studio payroll
+  PDFs were ever uploaded to a chat session since those dates and never
+  resulted in a logged entry.
+
 - `drive_archiver.py`'s dry-run path crashed when a client/account-type's
   Drive folder didn't exist yet — fixed 2026-08-24. `_find_or_create_folder()`
   returns a placeholder id (`f"DRY_RUN_FOLDER_{name}"`) when a folder is

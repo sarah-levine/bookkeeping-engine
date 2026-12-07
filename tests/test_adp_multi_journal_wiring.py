@@ -147,7 +147,8 @@ class AdpPayrollDepartmentsWiringTest(unittest.TestCase):
         pb_base.extract_text = router
         depts_mod.extract_text = router
         depts_mod._qb_confirm = lambda label: True
-        depts_mod.archive_payroll_pdf = lambda *a, **k: None
+        self.archive_calls = []
+        depts_mod.archive_payroll_pdf = lambda *a, **k: self.archive_calls.append((a, k))
         depts_mod.append_digest_log = lambda *a, **k: None
         depts_mod.load_config = lambda _: DEPARTMENTS_CFG
         self.captured = {}
@@ -156,6 +157,7 @@ class AdpPayrollDepartmentsWiringTest(unittest.TestCase):
             self.captured["client"] = client
             self.captured["check_date"] = check_date
             self.captured["rows"] = rows
+            self.captured["confirmed"] = kw.get("confirmed")
 
         depts_mod.append_payroll_log = _fake_append_payroll_log
 
@@ -179,12 +181,18 @@ class AdpPayrollDepartmentsWiringTest(unittest.TestCase):
         self.assertAlmostEqual(debits, 3940.0, places=2)
         self.assertAlmostEqual(credits, 3940.0, places=2)
 
-    def test_qb_confirm_false_skips_logging(self):
+    def test_qb_confirm_false_logs_in_progress_without_archiving(self):
+        # Regression test (2026-12-07, Paintbox payroll): append_payroll_log
+        # must still run when QB confirm is declined -- it writes IN_PROGRESS,
+        # not nothing -- so a non-interactive (--no-prompt) run never
+        # silently drops the row. Only archiving should wait for confirmation.
         depts_mod._qb_confirm = lambda label: False
         depts_mod.run_adp_payroll_departments(
             [self.DETAIL_PATH, self.LIABILITY_PATH], "unused.json"
         )
-        self.assertNotIn("rows", self.captured, "should not log when QB confirm is declined")
+        self.assertTrue(self.captured.get("rows"), "append_payroll_log should still run when QB confirm is declined")
+        self.assertEqual(self.captured.get("confirmed"), False)
+        self.assertEqual(self.archive_calls, [], "should not archive when QB confirm is declined")
 
 
 class AdpLaborDistributionWiringTest(unittest.TestCase):
@@ -204,7 +212,8 @@ class AdpLaborDistributionWiringTest(unittest.TestCase):
         pb_base.extract_text = router
         labor_mod.extract_text = router
         labor_mod._qb_confirm = lambda label: True
-        labor_mod.archive_payroll_pdf = lambda *a, **k: None
+        self.archive_calls = []
+        labor_mod.archive_payroll_pdf = lambda *a, **k: self.archive_calls.append((a, k))
         labor_mod.append_digest_log = lambda *a, **k: None
         labor_mod.load_config = lambda _: LABOR_DIST_CFG
         self.calls = []
@@ -213,6 +222,7 @@ class AdpLaborDistributionWiringTest(unittest.TestCase):
             self.calls.append({
                 "client": client, "check_date": check_date,
                 "rows": rows, "recon_client": kw.get("recon_client"),
+                "confirmed": kw.get("confirmed"),
             })
 
         labor_mod.append_payroll_log = _fake_append_payroll_log
@@ -246,16 +256,23 @@ class AdpLaborDistributionWiringTest(unittest.TestCase):
         self.assertAlmostEqual(c, 1080.0, places=2)
         self.assertEqual(admin["recon_client"], "contoso_salon")
 
-    def test_only_agency_confirmed_logs_only_agency(self):
+    def test_partial_confirmation_logs_both_divisions_but_does_not_archive(self):
+        # Regression test (2026-12-07, Paintbox payroll bug class): both
+        # divisions must still be logged (Agency as DONE, Admin as
+        # IN_PROGRESS) even when only one is confirmed -- append_payroll_log
+        # always writes. Archiving the shared source PDF still waits for
+        # both to be confirmed.
         calls_to_confirm = {"Contoso Salon Inc — Agency (Div 50)": True,
                             "Contoso Salon Inc — Admin (Div 10)": False}
         labor_mod._qb_confirm = lambda label: calls_to_confirm.get(label, False)
 
         labor_mod.run_adp_labor_distribution([self.PDF_PATH], "unused.json")
 
-        # run_adp_labor_distribution only logs when BOTH are confirmed —
-        # partial confirmation must log neither, not just skip one.
-        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.calls), 2, "both divisions should still be logged")
+        by_client = {c["client"]: c for c in self.calls}
+        self.assertEqual(by_client["contoso_salon_agency"]["confirmed"], True)
+        self.assertEqual(by_client["contoso_salon_admin"]["confirmed"], False)
+        self.assertEqual(self.archive_calls, [], "should not archive until both divisions are confirmed")
 
 
 if __name__ == "__main__":
