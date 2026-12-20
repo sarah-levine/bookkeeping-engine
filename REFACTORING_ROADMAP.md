@@ -1498,6 +1498,48 @@ becomes available, the same 3-commit branch pattern applies:
 
 ## Closed: Fixed
 
+- **`adp_payroll_departments.py` silently dropped ADP's "Miscellaneous"
+  deduction tag, throwing the journal out of balance by that exact
+  amount — fixed 2026-12-20.** `parse_company_totals()` only recognized
+  two named deduction tags ("Medical pre-tax 1" and "CalSavers Roth") out
+  of the "PayFrequencyTotals:Biweekly" aggregate block; any other
+  deduction category ADP prints there had no corresponding credit line
+  in the journal at all, so it just vanished — debits (gross pay +
+  employer tax) no longer matched credits (net pay + taxes + the two
+  known deduction types).
+
+  **Found via**: a real De Anza Appliance Parts & Service payroll run,
+  check date 10/30/2026 — one employee's check had a `Miscellaneous
+  $72.00` deduction line, and the generated journal came back `OUT OF
+  BALANCE by $72.00`. Same bug class as the "new earnings category"
+  fix documented elsewhere in this file (MP Cheng's "Vacation" category,
+  `adp_payroll_details.py`) — unrecognized ADP labels silently dropped
+  instead of surfaced — but on the deductions side this time, and for a
+  different format module.
+
+  **Root cause fixed**: `parse_company_totals()` now also extracts the
+  `Miscellaneous` tag's total from the aggregate block. Unlike the
+  earnings-category fix (which sums an unknown category into gross wages
+  automatically), this is **not** merged into an existing account —
+  asked the user, and the answer was to keep it separate until its real
+  nature is known (could be a garnishment, a loan repayment, a one-off
+  correction — not guessable from the PDF alone). `run_adp_payroll_departments()`
+  posts it to a new `misc_deduction_account` config key (added for
+  De Anza as `"2200 · Current Liabilities · Misc Deduction
+  (Unclassified)"` — a dedicated, easy-to-find holding account pending
+  manual reclassification) and prints a note asking for it to be
+  verified. If a client has no `misc_deduction_account` configured, the
+  amount is dropped with a loud `⚠️` warning (same pattern as the existing
+  `workers_comp_account` fallback) rather than guessing an account —
+  the journal is left out of balance on purpose so it can't be missed.
+
+  Regression coverage: `tests/test_adp_multi_journal_wiring.py`'s new
+  `AdpPayrollDepartmentsMiscDeductionTest` (2 tests) — one confirms the
+  journal balances and the deduction posts to the configured account,
+  the other confirms the old out-of-balance-with-warning behavior when
+  no account is configured (covering every other `adp_payroll_departments`
+  client, which don't have this key yet).
+
 - **`append_payroll_log()`/`append_digest_log()` were skipped entirely
   (not even logged as `IN_PROGRESS`) on a non-interactive/declined QB
   confirmation, in four payroll format modules — fixed 2026-12-07.**

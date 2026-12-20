@@ -195,6 +195,123 @@ class AdpPayrollDepartmentsWiringTest(unittest.TestCase):
         self.assertEqual(self.archive_calls, [], "should not archive when QB confirm is declined")
 
 
+DEPARTMENTS_TEXT_MISC_DEDUCTION = """
+Checkdate:6/5/2026
+
+Department Total: 100
+  1.00           $1,000.00
+Total Employees-1
+
+Department Total: 400
+  1.00           $500.00
+Total Employees-1
+
+Department Total: 600
+  1.00           $2,000.00
+Total Employees-1
+
+Department Total: 700
+  1.00           $300.00
+Total Employees-1
+
+Employee:Doe,Jane SSN:XXX-XX-1234
+Regular 1.00 1,000.00 CASIT 11.78 Miscellaneous 72.00
+Check Date:6/5/2026/Check/Check No:1001$1,500.00
+Check Date:6/5/2026/Direct Deposit/Checking/Account No:XXXX1234$728.00
+
+Pay Frequency Totals: Biweekly
+Medical pre-tax 1$50.00
+CalSavers Roth$25.00
+Miscellaneous$72.00
+FEDSOCSEC-ER$100.00
+FEDMEDCARE-ER$25.00
+FEDFUTA$5.00
+CASUI-ER$10.00
+"""
+
+DEPARTMENTS_CFG_MISC_DEDUCTION = {
+    **DEPARTMENTS_CFG,
+    "misc_deduction_account": "2200 - Misc Deduction (Unclassified)",
+}
+
+
+class AdpPayrollDepartmentsMiscDeductionTest(unittest.TestCase):
+    """Regression test (2026-12-20, De Anza payroll): ADP's generic
+    'Miscellaneous' deduction tag (seen on a real employee's check,
+    $72.00) used to have no credit line at all, throwing the journal out
+    of balance by exactly that amount. parse_company_totals() now extracts
+    it and run_adp_payroll_departments() posts it to a dedicated
+    misc_deduction_account, kept separate from CalSavers/medical pre-tax
+    since what it represents isn't knowable from the PDF alone."""
+
+    DETAIL_PATH = "FAKE_DETAIL_MISC.pdf"
+    LIABILITY_PATH = "FAKE_LIABILITY_MISC.pdf"
+
+    def setUp(self):
+        router = _FakeTextRouter({
+            self.DETAIL_PATH: DEPARTMENTS_TEXT_MISC_DEDUCTION,
+            self.LIABILITY_PATH: DEPARTMENTS_LIABILITY_TEXT,
+        })
+        self._orig = {
+            "base.extract_text": pb_base.extract_text,
+            "mod.extract_text": depts_mod.extract_text,
+            "mod._qb_confirm": depts_mod._qb_confirm,
+            "mod.append_payroll_log": depts_mod.append_payroll_log,
+            "mod.append_digest_log": depts_mod.append_digest_log,
+            "mod.archive_payroll_pdf": depts_mod.archive_payroll_pdf,
+            "mod.load_config": depts_mod.load_config,
+        }
+        pb_base.extract_text = router
+        depts_mod.extract_text = router
+        depts_mod._qb_confirm = lambda label: True
+        depts_mod.archive_payroll_pdf = lambda *a, **k: None
+        depts_mod.append_digest_log = lambda *a, **k: None
+        depts_mod.load_config = lambda _: DEPARTMENTS_CFG_MISC_DEDUCTION
+        self.captured = {}
+
+        def _fake_append_payroll_log(client, client_name, check_date, rows, **kw):
+            self.captured["rows"] = rows
+
+        depts_mod.append_payroll_log = _fake_append_payroll_log
+
+    def tearDown(self):
+        pb_base.extract_text = self._orig["base.extract_text"]
+        depts_mod.extract_text = self._orig["mod.extract_text"]
+        depts_mod._qb_confirm = self._orig["mod._qb_confirm"]
+        depts_mod.append_payroll_log = self._orig["mod.append_payroll_log"]
+        depts_mod.append_digest_log = self._orig["mod.append_digest_log"]
+        depts_mod.archive_payroll_pdf = self._orig["mod.archive_payroll_pdf"]
+        depts_mod.load_config = self._orig["mod.load_config"]
+
+    def test_misc_deduction_posted_to_its_own_account_and_balances(self):
+        depts_mod.run_adp_payroll_departments(
+            [self.DETAIL_PATH, self.LIABILITY_PATH], "unused.json"
+        )
+        rows = self.captured.get("rows")
+        self.assertTrue(rows, "append_payroll_log was never called")
+        debits, credits = check_balance(rows)
+        self.assertAlmostEqual(debits, credits, places=2,
+                                msg="journal should balance once the Miscellaneous deduction has a credit line")
+
+        misc_rows = [r for r in rows if r["Account"] == "2200 - Misc Deduction (Unclassified)"]
+        self.assertEqual(len(misc_rows), 1, "expected exactly one Misc Deduction credit line")
+        self.assertEqual(misc_rows[0]["Credit"], "72.00")
+
+    def test_misc_deduction_without_configured_account_is_dropped_with_warning(self):
+        # No misc_deduction_account configured -- same as every real client
+        # before this fix. Journal is allowed to land out of balance (the
+        # printed warning is the signal), rather than silently guessing an
+        # account.
+        depts_mod.load_config = lambda _: DEPARTMENTS_CFG
+        depts_mod.run_adp_payroll_departments(
+            [self.DETAIL_PATH, self.LIABILITY_PATH], "unused.json"
+        )
+        rows = self.captured.get("rows")
+        self.assertTrue(rows)
+        debits, credits = check_balance(rows)
+        self.assertAlmostEqual(debits - credits, 72.00, places=2)
+
+
 class AdpLaborDistributionWiringTest(unittest.TestCase):
     PDF_PATH = "FAKE_LABOR_DIST.pdf"
 

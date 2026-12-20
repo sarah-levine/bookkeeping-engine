@@ -95,6 +95,15 @@ def parse_company_totals(text: str) -> dict:
     totals['medical_pretax'] = amt(m.group(1)) if m else 0.0
     m = re.search(r'CalSaversRoth\$([\d,]+\.\d{2})', block)
     totals['calsavers'] = amt(m.group(1)) if m else 0.0
+    # ADP's generic "Miscellaneous" deduction bucket (found 2026-12-20 on a
+    # real De Anza run — an employee had a one-off $72.00 deduction under
+    # this label) -- previously silently dropped, throwing the journal out
+    # of balance by exactly that amount since no credit line existed for
+    # it. Posted to its own clearing account (never merged into CalSavers
+    # or medical pre-tax) since what it actually represents isn't known
+    # from the PDF alone and needs a human to classify it.
+    m = re.search(r'Miscellaneous\$([\d,]+\.\d{2})', block)
+    totals['misc_deduction'] = amt(m.group(1)) if m else 0.0
     er = 0.0
     for tag in ['FEDSOCSEC-ER', 'FEDMEDCARE-ER', 'FEDFUTA', 'CASUI-ER']:
         m = re.search(rf'{tag}\$([\d,]+\.\d{{2}})', block)
@@ -144,6 +153,8 @@ def run_adp_payroll_departments(args, config_name):
     nettax         = cash.get('nettax', 0)
     wc             = cash.get('pay_by_pay', 0)
     wc_account     = cfg.get('workers_comp_account') or cfg.get('pay_by_pay_account')
+    misc_deduction = co.get('misc_deduction', 0)
+    misc_account   = cfg.get('misc_deduction_account')
 
     depts = cfg["departments"]
     rows  = []
@@ -170,6 +181,11 @@ def run_adp_payroll_departments(args, config_name):
         rows.append(make_row(check_date, cfg["bank_account"], credit=calsavers, memo="CalSavers Roth"))
     if wc > 0 and wc_account:
         rows.append(make_row(check_date, cfg["bank_account"], credit=wc, memo="ADP Pay-by-Pay (Workers Comp)"))
+    if misc_deduction > 0 and misc_account:
+        rows.append(make_row(check_date, misc_account, credit=misc_deduction, memo="Miscellaneous deduction (needs classification)"))
+        print(f"  ℹ️  ADP 'Miscellaneous' deduction ${misc_deduction:,.2f} posted to {misc_account} — verify what this is and reclassify once known")
+    elif misc_deduction > 0:
+        print(f"⚠️  ADP 'Miscellaneous' deduction ${misc_deduction:,.2f} found but no misc_deduction_account in config — not included in JE")
 
     total_d, total_c = check_balance(rows)
     if abs(total_d - total_c) > 0.01:
