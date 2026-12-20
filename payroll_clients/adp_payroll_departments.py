@@ -49,6 +49,40 @@ def parse_dept_gross(text: str) -> dict:
     return dept_gross
 
 
+def _employee_name_from_raw(raw: str) -> str:
+    """Format a "Last,FirstMiddle" (or "Last,FIRST" all-caps) SSN-line name
+    as "First Last" for journal memos.
+
+    ADP's camelCase-joined "FirstMiddle" (e.g. "ChristopherB") is split on
+    capital letters and the trailing single-letter middle initial dropped.
+    Some employees' names print in all caps instead (e.g. "ROE,JANE" for
+    "Jane Roe") -- found 2026-12-20 on a real De Anza run, where the
+    camelCase split regex matched each capital letter of the all-caps
+    first name as its own one-letter "word" (no lowercase to anchor a
+    split), and the "drop a trailing single letter" step then chewed it
+    down to just its first letter. Both the first and last name are
+    checked for being all-caps and title-cased as a whole word instead of
+    run through the camelCase splitter.
+    """
+    parts = raw.split(',')
+    if len(parts) < 2:
+        return raw
+    first_raw = parts[1].strip()
+    if first_raw and first_raw.isupper():
+        first = first_raw.capitalize()
+    else:
+        words = re.findall(r'[A-Z][a-z]*', first_raw)
+        if words:
+            if len(words[-1]) == 1 and len(words) > 1:
+                words = words[:-1]
+            first = words[0]
+        else:
+            first = first_raw
+    last_raw = parts[0].strip()
+    last = last_raw.capitalize() if last_raw.isupper() else last_raw
+    return f"{first} {last}"
+
+
 def parse_individual_checks(text: str) -> tuple:
     """Returns (checks list, dd_total float)."""
     lines = text.split('\n')
@@ -64,26 +98,40 @@ def parse_individual_checks(text: str) -> tuple:
                 prev = re.sub(r'\s+', '', lines[j])
                 em = re.match(r'Employee:(.+?)(?:SSN:|TIN:)', prev)
                 if em:
-                    raw   = em.group(1).strip()
-                    parts = raw.split(',')
-                    if len(parts) >= 2:
-                        first_raw = parts[1].strip()
-                        words = re.findall(r'[A-Z][a-z]*', first_raw)
-                        if words:
-                            if len(words[-1]) == 1 and len(words) > 1:
-                                words = words[:-1]
-                            first = words[0]
-                        else:
-                            first = first_raw
-                        employee = f"{first} {parts[0].strip()}"
-                    else:
-                        employee = raw
+                    employee = _employee_name_from_raw(em.group(1).strip())
                     break
             checks.append({"check_no": check_no, "amount": check_amt, "employee": employee})
         m2 = re.match(r'CheckDate:\d+/\d+/\d+/DirectDeposit/Checking/AccountNo:(\S+)\$([0-9,]+\.\d{2})', norm)
         if m2:
             dd_total += amt(m2.group(2))
     return checks, round(dd_total, 2)
+
+
+def parse_misc_deductions(text: str) -> list:
+    """Returns [{"employee": str, "amount": float}, ...] for each employee
+    with an ADP 'Miscellaneous' deduction line in the per-employee Payroll
+    Details body -- not the PayFrequencyTotals/CompanyTotals aggregate
+    footer, which also prints 'Miscellaneous$<amt>' but with a '$'
+    immediately after the label; the per-employee body line never has
+    that '$' (e.g. "CASIT 11.78 Miscellaneous 72.00"), which is what this
+    regex relies on to tell the two apart without matching the footer."""
+    lines = text.split('\n')
+    result = []
+    for i, line in enumerate(lines):
+        norm = re.sub(r'\s+', '', line)
+        m = re.search(r'Miscellaneous(\d[\d,]*\.\d{2})', norm)
+        if not m:
+            continue
+        amount = amt(m.group(1))
+        employee = ""
+        for j in range(i, max(i - 25, -1), -1):
+            prev = re.sub(r'\s+', '', lines[j])
+            em = re.match(r'Employee:(.+?)(?:SSN:|TIN:)', prev)
+            if em:
+                employee = _employee_name_from_raw(em.group(1).strip())
+                break
+        result.append({"employee": employee, "amount": amount})
+    return result
 
 
 def parse_company_totals(text: str) -> dict:
@@ -142,6 +190,7 @@ def run_adp_payroll_departments(args, config_name):
     co               = parse_company_totals(text)
     cash             = parse_cash_splits(liability_text)
     checks, dd_total = parse_individual_checks(text)
+    misc_deductions  = parse_misc_deductions(text)
 
     service  = dept.get('100', 0)
     office   = dept.get('400', 0)
@@ -155,6 +204,20 @@ def run_adp_payroll_departments(args, config_name):
     wc_account     = cfg.get('workers_comp_account') or cfg.get('pay_by_pay_account')
     misc_deduction = co.get('misc_deduction', 0)
     misc_account   = cfg.get('misc_deduction_account')
+    # Prefer the per-employee breakdown (names the person in the memo) only
+    # when it reconciles exactly with the authoritative company-wide total
+    # from the aggregate footer -- that total is what keeps the journal
+    # balanced, so it always wins. A mismatch (a format quirk the
+    # per-employee scan wasn't built for, multiple people, etc.) falls
+    # back to one unattributed row for the full company total rather than
+    # risk posting the wrong amount.
+    misc_by_employee = []
+    if misc_deductions and abs(round(sum(d["amount"] for d in misc_deductions), 2) - misc_deduction) <= 0.01:
+        misc_by_employee = misc_deductions
+    elif misc_deductions and misc_deduction > 0:
+        print(f"⚠️  Per-employee Miscellaneous deductions sum to "
+              f"${sum(d['amount'] for d in misc_deductions):,.2f} but the company total says "
+              f"${misc_deduction:,.2f} — posting the company total unattributed rather than guessing")
 
     depts = cfg["departments"]
     rows  = []
@@ -182,7 +245,12 @@ def run_adp_payroll_departments(args, config_name):
     if wc > 0 and wc_account:
         rows.append(make_row(check_date, cfg["bank_account"], credit=wc, memo="ADP Pay-by-Pay (Workers Comp)"))
     if misc_deduction > 0 and misc_account:
-        rows.append(make_row(check_date, misc_account, credit=misc_deduction, memo="Miscellaneous deduction (needs classification)"))
+        if misc_by_employee:
+            for d in misc_by_employee:
+                rows.append(make_row(check_date, misc_account, credit=d["amount"],
+                                      memo=f"Miscellaneous deduction ({d['employee']}) - needs classification"))
+        else:
+            rows.append(make_row(check_date, misc_account, credit=misc_deduction, memo="Miscellaneous deduction (needs classification)"))
         print(f"  ℹ️  ADP 'Miscellaneous' deduction ${misc_deduction:,.2f} posted to {misc_account} — verify what this is and reclassify once known")
     elif misc_deduction > 0:
         print(f"⚠️  ADP 'Miscellaneous' deduction ${misc_deduction:,.2f} found but no misc_deduction_account in config — not included in JE")

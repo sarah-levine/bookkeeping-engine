@@ -296,6 +296,7 @@ class AdpPayrollDepartmentsMiscDeductionTest(unittest.TestCase):
         misc_rows = [r for r in rows if r["Account"] == "2200 - Misc Deduction (Unclassified)"]
         self.assertEqual(len(misc_rows), 1, "expected exactly one Misc Deduction credit line")
         self.assertEqual(misc_rows[0]["Credit"], "72.00")
+        self.assertIn("Jane Doe", misc_rows[0]["Memo"], "memo should name the employee this deduction belongs to")
 
     def test_misc_deduction_without_configured_account_is_dropped_with_warning(self):
         # No misc_deduction_account configured -- same as every real client
@@ -310,6 +311,40 @@ class AdpPayrollDepartmentsMiscDeductionTest(unittest.TestCase):
         self.assertTrue(rows)
         debits, credits = check_balance(rows)
         self.assertAlmostEqual(debits - credits, 72.00, places=2)
+
+
+class EmployeeNameFromRawTest(unittest.TestCase):
+    """Regression test (2026-12-20, De Anza payroll): an all-caps employee
+    name used to come out mangled ("O Fatai" instead of "Ofah Fatai") --
+    found while verifying the Miscellaneous-deduction fix above against a
+    real fixture, not from synthetic data alone, per the testing policy."""
+
+    def test_mixed_case_camel_joined_name(self):
+        self.assertEqual(
+            depts_mod._employee_name_from_raw("Boucher,ChristopherB"),
+            "Christopher Boucher",
+        )
+
+    def test_all_caps_first_and_last_name(self):
+        self.assertEqual(
+            depts_mod._employee_name_from_raw("ROE,JANE"),
+            "Jane Roe",
+        )
+
+    def test_all_caps_first_name_mixed_case_last_name(self):
+        self.assertEqual(
+            depts_mod._employee_name_from_raw("Roe,JANE"),
+            "Jane Roe",
+        )
+
+    def test_single_word_first_name(self):
+        self.assertEqual(
+            depts_mod._employee_name_from_raw("Doe,Jane"),
+            "Jane Doe",
+        )
+
+    def test_no_comma_returns_raw(self):
+        self.assertEqual(depts_mod._employee_name_from_raw("Jane Doe"), "Jane Doe")
 
 
 class AdpLaborDistributionWiringTest(unittest.TestCase):
