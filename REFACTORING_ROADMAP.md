@@ -1540,6 +1540,29 @@ becomes available, the same 3-commit branch pattern applies:
   no account is configured (covering every other `adp_payroll_departments`
   client, which don't have this key yet).
 
+  **Follow-up fix, same day**: the user asked for the deduction's memo to
+  name which employee it belonged to (rather than a generic
+  "needs classification" line), which led to a second real bug —
+  `parse_misc_deductions()` (added for this) reused the existing
+  camelCase name-splitting logic from `parse_individual_checks()`, and
+  verifying against the real fixture (per the real-fixtures-over-synthetic
+  testing policy — this would never have been caught by synthetic data
+  alone) showed it mangling an all-caps employee name down to a single
+  letter (e.g. "O Fatai" instead of "Ofah Fatai") — the camelCase splitter
+  matched every capital letter of an all-caps first name as its own
+  one-letter "word", then the "drop a trailing single-letter middle
+  initial" step chewed the result down to just the first letter. Fixed by
+  extracting the shared formatting logic into `_employee_name_from_raw()`,
+  which now checks first *and* last name for being all-caps and
+  title-cases them as whole words instead of running them through the
+  camelCase splitter — used by both `parse_individual_checks()` (check
+  memos) and the new `parse_misc_deductions()`. The Miscellaneous credit
+  row now attributes to the specific employee by name (falling back to one
+  unattributed row for the company-wide total if the per-employee amounts
+  don't reconcile exactly with it, rather than risk posting a wrong
+  split). 5 new tests in `EmployeeNameFromRawTest` cover camelCase,
+  all-caps-both, all-caps-first-only, single-word, and no-comma inputs.
+
 - **`append_payroll_log()`/`append_digest_log()` were skipped entirely
   (not even logged as `IN_PROGRESS`) on a non-interactive/declined QB
   confirmation, in four payroll format modules — fixed 2026-12-07.**
