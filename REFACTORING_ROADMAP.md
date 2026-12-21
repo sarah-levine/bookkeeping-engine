@@ -547,6 +547,33 @@ long-lived unmerged branch as the actual bug. Whichever direction, it's a
 policy choice for how this repo's branch-based sessions are meant to work,
 not something to decide unilaterally mid-reconciliation-run.
 
+**Struck again, 2026-12-20 — this time not caught before commit, real
+(though recoverable) data loss**: Needles Studio's Wells Fargo Signify
+Credit Card 07/15/26 `IN_PROGRESS` entry was committed and pushed to the
+feature branch but left unmerged (the user said "later," so per the
+existing session practice at the time only `DONE` entries got merged to
+`main` right away). Multiple other clients' reconciliation/payroll runs
+over the following two weeks of session time each ran this same
+`main`-only sync, and one of them silently dropped the Needles entry from
+the local working tree — unlike the MP Cheng incident above, this one
+wasn't spotted via `git status`/`git diff` before the next commit, so the
+entry was genuinely absent from every commit from that point on,
+including ones already merged to `main`. Recovered by re-running the
+source statement to regenerate an equivalent entry — no real financial
+data was lost since the user hadn't entered it into QuickBooks yet, but
+the tracker's record of it was gone for about two weeks of session time
+before anyone noticed.
+
+**Mitigation adopted this session (still not a root-cause fix)**: every
+`IN_PROGRESS` write now gets committed, pushed, PR'd, and merged to
+`main` immediately — the same treatment `DONE` writes already got — so no
+log entry ever sits unmerged long enough for another client's sync to
+clobber it. This closes the practical exposure but doesn't fix
+`_sync_logs_before_write()` itself; it still silently overwrites whatever
+it finds without flagging that it's discarding something, which matters
+the moment this session (or another one) goes back to committing only on
+`DONE`.
+
 
 ### `bofa.py`'s `'Payments and Other Credits' in stripped` section marker (same bug class as the label-gate sweep below, found while fixing it, not fixed)
 
